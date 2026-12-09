@@ -112,6 +112,8 @@ mod process;
 mod system_impl;
 #[cfg(any(windows, test))]
 mod win32;
+#[cfg(windows)]
+mod winproc;
 
 #[cfg(windows)]
 use self::command::*;

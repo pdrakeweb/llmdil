@@ -14,8 +14,11 @@ pub(crate) fn pid_is_signalable(pid: u32) -> bool {
 
 /// Whether a process with `pid` is currently alive.
 ///
-/// Windows: `tasklist` filtered to the pid (same shell-out approach as
-/// the other subprocess probes in this crate — no extra FFI).
+/// Windows: answered in-process (`OpenProcess` + a zero-timeout wait on
+/// the process object, see [`super::winproc`]) — no child process. This
+/// runs on every lifecycle-monitor tick and status poll; it used to
+/// spawn `tasklist.exe` (plus a `conhost.exe` and a Defender scan) each
+/// time. A process the caller may not open still counts as alive.
 /// Unix: `kill(pid, 0)` via `/bin/kill -0`.
 pub fn process_alive(pid: u32) -> bool {
     if !pid_is_signalable(pid) {
@@ -23,16 +26,7 @@ pub fn process_alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let mut cmd = std::process::Command::new("tasklist");
-        cmd.args(["/FI", &format!("PID eq {pid}"), "/NH"]);
-        // CREATE_NO_WINDOW: this probe runs from a GUI process.
-        cmd.creation_flags(0x08000000);
-        cmd.output()
-            .map(|o| {
-                o.status.success() && String::from_utf8_lossy(&o.stdout).contains(&pid.to_string())
-            })
-            .unwrap_or(false)
+        super::winproc::is_alive(pid)
     }
     #[cfg(unix)]
     {
@@ -52,9 +46,11 @@ pub fn process_alive(pid: u32) -> bool {
 /// Whether the process with `pid` is an instance of the named
 /// executable image (`"postgres.exe"`), when the platform can say.
 ///
-/// Windows: `tasklist` in CSV form filtered to the pid; the first
-/// field is the image name (same shell-out approach as
-/// [`process_alive`] — no extra FFI). Unix: `ps -p <pid> -o comm=`.
+/// Windows: the executable file name of the process, read in-process
+/// (`QueryFullProcessImageNameW`; a process the caller may not open is
+/// named from a Toolhelp snapshot instead — see [`super::winproc`]).
+/// No child process: this runs on every monitor tick and status poll,
+/// where it used to spawn `tasklist.exe`. Unix: `ps -p <pid> -o comm=`.
 /// A probe that cannot be carried out returns `None` (unknown);
 /// a probe that runs and finds no such process returns
 /// `Some(false)` — the pid names nothing, so it is certainly not
@@ -65,24 +61,12 @@ pub fn process_image_is(pid: u32, image: &str) -> Option<bool> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        let mut cmd = std::process::Command::new("tasklist");
-        cmd.args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]);
-        // CREATE_NO_WINDOW: this probe runs from a GUI process.
-        cmd.creation_flags(0x08000000);
-        let out = cmd.output().ok()?;
-        if !out.status.success() {
-            return None;
+        use super::winproc::{image_of, Image};
+        match image_of(pid) {
+            Image::Name(found) => Some(found.eq_ignore_ascii_case(image)),
+            Image::NoSuchProcess => Some(false),
+            Image::Unknown => None,
         }
-        let text = String::from_utf8_lossy(&out.stdout);
-        let first = text.lines().next()?.trim();
-        // A live process renders as `"image.exe","pid",...`; no
-        // match renders as an INFO line with no quoted image field.
-        let found = first
-            .strip_prefix('"')
-            .and_then(|s| s.split('"').next())
-            .unwrap_or("");
-        Some(found.eq_ignore_ascii_case(image))
     }
     #[cfg(unix)]
     {

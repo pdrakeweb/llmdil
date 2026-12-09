@@ -427,6 +427,64 @@ fn out_of_range_pids_are_never_signalled() {
     assert!(kill_process(u32::MAX).is_err());
 }
 
+/// The liveness and image probes run on every lifecycle-monitor tick
+/// and status poll. They once spawned `tasklist.exe` (with a
+/// `conhost.exe` and a Defender scan) per call — about two launches a
+/// second at steady state. They must stay in-process.
+#[test]
+fn liveness_probes_never_spawn_tasklist() {
+    for (file, src) in [
+        ("process.rs", include_str!("process.rs")),
+        ("winproc.rs", include_str!("winproc.rs")),
+    ] {
+        for needle in [
+            "Command::new(\"tasklist",
+            "Command::new(\"wmic",
+            "Get-Process",
+        ] {
+            // Doc comments may mention the old approach; code may not.
+            let offending: Vec<&str> = src
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .filter(|l| l.contains(needle))
+                .collect();
+            assert!(
+                offending.is_empty(),
+                "{file} spawns {needle}: {offending:?}"
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn process_alive_and_image_probe_the_live_process_in_process() {
+    let pid = std::process::id();
+    let me = std::env::current_exe().unwrap();
+    let me = me.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(process_alive(pid));
+    assert_eq!(process_image_is(pid, &me), Some(true));
+    // Case-insensitive, like the old tasklist comparison.
+    assert_eq!(process_image_is(pid, &me.to_ascii_uppercase()), Some(true));
+    assert_eq!(
+        process_image_is(pid, "definitely-not-this.exe"),
+        Some(false)
+    );
+    // A pid that names nothing is certainly not the named image.
+    assert!(!process_alive(2));
+    assert_eq!(process_image_is(2, &me), Some(false));
+}
+
+/// Windows pids come back to life as unrelated programs after a reboot;
+/// the gateway-pid decision relies on `process_is_gateway` saying
+/// `Some(false)` for a live process of another image.
+#[cfg(windows)]
+#[test]
+fn a_live_process_of_another_image_is_not_the_gateway() {
+    assert!(process_alive(std::process::id()));
+    assert_eq!(process_is_gateway(std::process::id()), Some(false));
+}
+
 #[cfg(unix)]
 #[test]
 fn stop_gateway_kills_recorded_process() {

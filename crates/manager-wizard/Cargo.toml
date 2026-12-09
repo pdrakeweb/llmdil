@@ -38,5 +38,8 @@ jsonc-parser = { version = "0.26", features = ["cst", "serde"] }
 # (Foundation is required by the CREDENTIALW struct's FILETIME field).
 # Win32_UI_Shell + Win32_System_Threading are for the elevated host-prep
 # launch (ShellExecuteExW "runas") in ops::run_elevated.
+# Win32_System_Diagnostics_ToolHelp: the process snapshot ops::winproc
+# falls back to for a process OpenProcess refuses (liveness and image
+# probes without spawning tasklist.exe).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
