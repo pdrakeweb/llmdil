@@ -785,6 +785,75 @@ async fn postgres_status_reports_not_installed() {
     assert!(!st.accepting);
 }
 
+/// "Accepting" is the listener table's answer on Windows: scripted
+/// through the ops seam, with and without a socket on the port.
+#[cfg(windows)]
+#[tokio::test]
+async fn postgres_status_accepting_follows_the_listener_table() {
+    let ops = Arc::new(FakeSystemOps::new());
+    let ctx = ctx_with(ops.clone(), RunMode::Install);
+    with_postgres_installed(&ops, &ctx);
+    ops.with_file(
+        postmaster_pid_path(&ctx.data_dir),
+        b"5151\n/data/postgres/data\n1700000000\n54329\n".to_vec(),
+    );
+    ops.with_process_image(5151, "postgres.exe");
+    let cfg = test_config_with_models();
+
+    // Live postmaster, nothing listening yet: starting, not accepting.
+    let st = postgres_status(ops.as_ref(), &cfg, &ctx.data_dir).await;
+    assert!(st.installed && st.pid_alive);
+    assert!(!st.accepting, "{st:?}");
+
+    ops.with_port_owner(cfg.postgres.port, 5151);
+    let st = postgres_status(ops.as_ref(), &cfg, &ctx.data_dir).await;
+    assert!(st.pid_alive && st.accepting, "{st:?}");
+}
+
+/// The point of the listener lookup: a status poll must not open a
+/// connection. Windows PostgreSQL creates a server process for every
+/// accepted connection (even one that hangs up unspoken), so a
+/// connecting poll launched a `postgres.exe` every few seconds. A
+/// connection made to the real listener below would sit in its accept
+/// queue (the kernel completes the handshake before `accept`), so an
+/// empty queue after many polls proves none was made.
+#[cfg(windows)]
+#[tokio::test]
+async fn postgres_status_polls_never_connect_to_the_port() {
+    let dir = std::env::temp_dir().join(format!(
+        "llmdil-pgstatus-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let bin = postgres_bin_dir(&dir);
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("pg_ctl.exe"), b"").unwrap();
+    std::fs::write(postgres_marker_path(&dir), b"{}").unwrap();
+
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut cfg = test_config_with_models();
+    cfg.postgres.port = listener.local_addr().unwrap().port();
+    let ops = crate::ops::RealSystemOps::default();
+
+    for _ in 0..25 {
+        let st = postgres_status(&ops, &cfg, &dir).await;
+        assert!(st.installed && st.accepting, "{st:?}");
+    }
+    match listener.accept() {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+        other => panic!("a status poll connected to the port: {other:?}"),
+    }
+
+    drop(listener);
+    let st = postgres_status(&ops, &cfg, &dir).await;
+    assert!(!st.accepting, "a closed port is not accepting: {st:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn stop_postgres_server_writes_markers() {
     let ops = Arc::new(FakeSystemOps::new());
