@@ -116,7 +116,9 @@ pub async fn postgres_installed(ops: &dyn SystemOps, data_dir: &Path) -> bool {
 
 /// Whether the app-managed server accepts connections on the
 /// configured port (`pg_isready`). The start path's readiness probe;
-/// status polling uses the cheaper TCP connect in [`postgres_status`].
+/// status polling uses the connection-free listener check in
+/// [`postgres_status`]. Each call is a real connection (a new server
+/// process on Windows), so poll it only while waiting on a start.
 pub async fn postgres_ready(ops: &dyn SystemOps, config: &AppConfig, data_dir: &Path) -> bool {
     let cmd = PlannedCommand::new(vec![
         postgres_bin_dir(data_dir)
@@ -231,8 +233,9 @@ async fn read_postmaster_info(ops: &dyn SystemOps, data_dir: &Path) -> Option<Po
 }
 
 /// A point-in-time view of the app-managed PostgreSQL server, cheap
-/// enough for status polling: a pid-file read, a liveness check and
-/// a 300 ms TCP connect — never `pg_isready`.
+/// enough for status polling: a pid-file read, a liveness check and a
+/// listener-table lookup — never `pg_isready` and never a connection
+/// (see [`port_has_listener`]).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PostgresStatus {
     /// The binaries and cluster are in place ([`postgres_installed`]).
@@ -245,7 +248,8 @@ pub struct PostgresStatus {
     pub pid_port: Option<u16>,
     /// The configured port (`config.postgres.port`).
     pub configured_port: u16,
-    /// 127.0.0.1:<configured port> accepted a TCP connection.
+    /// A socket listens on the configured port (no connection is made
+    /// to find out; see [`port_has_listener`]).
     pub accepting: bool,
 }
 
@@ -255,6 +259,34 @@ impl PostgresStatus {
     pub fn port_mismatch(&self) -> bool {
         self.pid_alive && self.pid_port.is_some_and(|p| p != self.configured_port)
     }
+}
+
+/// Whether something is listening on 127.0.0.1:`port`, asked without
+/// connecting.
+///
+/// PostgreSQL on Windows has no thread-per-connection or pre-forked
+/// pool: the postmaster creates a new `postgres.exe` process for every
+/// accepted connection, including a probe that connects and hangs up
+/// without sending a byte. A status poll that connects therefore
+/// launches (and tears down) a server process — and its console host —
+/// on every poll, forever. On Windows the answer comes from the
+/// kernel's TCP listener table instead (the same lookup adoption uses),
+/// which is what a successful connect proved anyway: connect succeeds
+/// exactly when a socket listens, and neither says the server is ready
+/// for queries (that is `pg_isready`, used on the start and adoption
+/// paths only). Other platforms have no such table here and keep the
+/// short TCP connect.
+async fn port_has_listener(ops: &dyn SystemOps, port: u16) -> bool {
+    if cfg!(windows) {
+        return ops.port_owner_pid(port).is_some();
+    }
+    tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        tokio::net::TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    .map(|r| r.is_ok())
+    .unwrap_or(false)
 }
 
 /// Status of the app-managed PostgreSQL server (see [`PostgresStatus`]).
@@ -278,13 +310,7 @@ pub async fn postgres_status(
     let pid_alive = info.is_some_and(|i| {
         ops.process_alive(i.pid) && ops.process_image_is(i.pid, "postgres.exe") != Some(false)
     });
-    let accepting = tokio::time::timeout(
-        std::time::Duration::from_millis(300),
-        tokio::net::TcpStream::connect(("127.0.0.1", configured_port)),
-    )
-    .await
-    .map(|r| r.is_ok())
-    .unwrap_or(false);
+    let accepting = port_has_listener(ops, configured_port).await;
     PostgresStatus {
         installed: true,
         pid: info.map(|i| i.pid),

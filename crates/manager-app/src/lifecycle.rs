@@ -1268,8 +1268,9 @@ pub fn derive_postgres_state(
     }
 }
 
-/// PostgreSQL's view (postmaster pid + a 300 ms TCP connect; never
-/// `pg_isready`). It is expected up while its own intent is Running,
+/// PostgreSQL's view (postmaster pid + a listener-table lookup; never
+/// `pg_isready`, never a connection — every connection costs the server
+/// a process on Windows). It is expected up while its own intent is Running,
 /// or — with no intent of its own — while the gateway's is.
 pub async fn postgres_view(state: &AppState) -> PostgresView {
     let cfg = state.config.read().await.clone();

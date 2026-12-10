@@ -1,6 +1,6 @@
 [package]
 name = "manager-diag"
-version = "0.1.63"
+version = "0.1.64"
 edition = "2021"
 
 # Pure logic for the debug console (docs/debug-console.md): recipe

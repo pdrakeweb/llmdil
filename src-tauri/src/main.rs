@@ -539,11 +539,16 @@ fn primary_lan_ip() -> Option<std::net::IpAddr> {
 fn tailscale_ip() -> Option<std::net::IpAddr> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(
-            std::process::Command::new("tailscale")
-                .args(["ip", "-4"])
-                .output(),
-        );
+        let mut cmd = std::process::Command::new("tailscale");
+        cmd.args(["ip", "-4"]);
+        // CREATE_NO_WINDOW: the app is a GUI process, so a console
+        // child would otherwise get its own conhost.exe.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let _ = tx.send(cmd.output());
     });
     let out = rx
         .recv_timeout(std::time::Duration::from_secs(2))
