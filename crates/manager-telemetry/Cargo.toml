@@ -18,6 +18,12 @@ serde_json = { workspace = true }
 # PDH (per-process GPU memory counters) bindings for the WDDM fixup
 # source in `pdh.rs`. DXGI is declared locally there (the windows-sys
 # build in this workspace carries no Dxgi module); only the PDH
-# surface comes from windows-sys.
+# surface comes from windows-sys. `nvml.rs` loads nvml.dll at runtime
+# (LibraryLoader) and resolves process image paths (Threading).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Performance"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_Threading",
+] }
